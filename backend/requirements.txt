@@ -2,3 +2,5 @@ fastapi
 uvicorn
 requests
 python-dotenv
+firebase-admin
+google-genai>=1.0.0,<2.0.0

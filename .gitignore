@@ -20,3 +20,12 @@ Thumbs.db
 frontend/android/.gradle/
 frontend/android/local.properties
 frontend/android/**/build/
+
+# Never commit Firebase Admin private credentials.
+firebase-adminsdk-*.json
+*firebase-adminsdk*.json
+*service-account*.json
+
+# Ignore duplicate Firebase config files
+frontend/android/app/google-services.jason.json
+frontend/android/app/google-servicesnew.jason.json

@@ -13,15 +13,20 @@ interface ChatUIProps {
   isListening: boolean
   voiceError: string
   toggleListening: () => void
-  speakResponse: (text: string) => void
-  isMuted: boolean
-  setIsMuted: React.Dispatch<React.SetStateAction<boolean>>
+  speakResponse: (text: string, messageId: string) => void
   autoSpeak: boolean
-  setAutoSpeak: React.Dispatch<React.SetStateAction<boolean>>
+  setAutoSpeak: (enabled: boolean) => void
   speechState: 'idle' | 'speaking' | 'paused'
+  speechMessageId: string | null
   pauseSpeech: () => void
   resumeSpeech: () => void
   stopSpeech: () => void
+  localNetworkPermissionDenied: boolean
+  retryLocalNetworkPermission: () => void
+  openLocalNetworkSettings: () => void
+  onSignOut: () => void
+  signingOut: boolean
+  userName: string | null
 }
 
 const ChatUI: React.FC<ChatUIProps> = ({
@@ -38,14 +43,19 @@ const ChatUI: React.FC<ChatUIProps> = ({
   voiceError,
   toggleListening,
   speakResponse,
-  isMuted,
-  setIsMuted,
   autoSpeak,
   setAutoSpeak,
   speechState,
+  speechMessageId,
   pauseSpeech,
   resumeSpeech,
   stopSpeech,
+  localNetworkPermissionDenied,
+  retryLocalNetworkPermission,
+  openLocalNetworkSettings,
+  onSignOut,
+  signingOut,
+  userName,
 }) => {
   // Handle input change
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -77,6 +87,7 @@ const ChatUI: React.FC<ChatUIProps> = ({
           <span className="tagline">Your Intelligence. Your World.</span>
         </div>
         <nav className="conversation-controls" aria-label="Conversations">
+          {userName && <span className="signed-in-name" title={userName}>{userName}</span>}
           <select
             aria-label="Load conversation"
             value={activeConversationId}
@@ -91,6 +102,9 @@ const ChatUI: React.FC<ChatUIProps> = ({
           </select>
           <button className="new-chat-button" onClick={startNewChat} disabled={isLoading}>
             New chat
+          </button>
+          <button className="logout-button" onClick={onSignOut} disabled={signingOut}>
+            {signingOut ? 'Signing out…' : 'Log out'}
           </button>
         </nav>
       </header>
@@ -108,15 +122,30 @@ const ChatUI: React.FC<ChatUIProps> = ({
             </div>
             <div className="message-bubble">
               {msg.text}
+              {msg.role === 'error' && localNetworkPermissionDenied && (
+                <div className="local-network-permission-actions" aria-label="Local network permission actions">
+                  <button type="button" onClick={retryLocalNetworkPermission} disabled={isLoading}>
+                    Request permission again
+                  </button>
+                  <button type="button" onClick={openLocalNetworkSettings} disabled={isLoading}>
+                    Open app settings
+                  </button>
+                </div>
+              )}
               {msg.role === 'ai' && (
                 <div className="voice-response-controls" aria-label="Voice response controls">
-                  <button onClick={() => speakResponse(msg.text)} disabled={isMuted} aria-label="Play response">Play</button>
-                  {speechState === 'paused' ? (
+                  <button onClick={() => speakResponse(msg.text, msg.id)} aria-label="Play response">Play</button>
+                  {speechState === 'paused' && speechMessageId === msg.id ? (
                     <button onClick={resumeSpeech} aria-label="Resume response">Resume</button>
                   ) : (
-                    <button onClick={pauseSpeech} disabled={speechState !== 'speaking'} aria-label="Pause response">Pause</button>
+                    <button onClick={pauseSpeech} disabled={speechState !== 'speaking' || speechMessageId !== msg.id} aria-label="Pause response">Pause</button>
                   )}
-                  <button onClick={stopSpeech} disabled={speechState === 'idle'} aria-label="Stop response">Stop</button>
+                  <button onClick={stopSpeech} disabled={speechState === 'idle' || speechMessageId !== msg.id} aria-label="Stop response">Stop</button>
+                  {speechMessageId === msg.id && speechState !== 'idle' && (
+                    <span className="speech-status" role="status" aria-live="polite">
+                      {speechState === 'paused' ? 'Paused' : 'Speaking'}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -136,20 +165,17 @@ const ChatUI: React.FC<ChatUIProps> = ({
 
       {/* Input area */}
       <div className="voice-options">
-        <label>
-          <input type="checkbox" checked={autoSpeak} onChange={(event) => setAutoSpeak(event.target.checked)} />
-          Speak AI replies automatically
-        </label>
+        <span className="voice-toggle-label">AI Voice</span>
         <button
           type="button"
-          className="mute-button"
-          onClick={() => {
-            if (!isMuted) stopSpeech()
-            setIsMuted((muted) => !muted)
-          }}
-          aria-pressed={isMuted}
+          className={`ai-voice-toggle${autoSpeak ? ' enabled' : ''}`}
+          role="switch"
+          aria-label={`AI Voice ${autoSpeak ? 'on' : 'off'}`}
+          aria-checked={autoSpeak}
+          onClick={() => setAutoSpeak(!autoSpeak)}
         >
-          {isMuted ? 'Unmute voice' : 'Mute voice'}
+          <span className="toggle-track" aria-hidden="true"><span /></span>
+          <span>{autoSpeak ? 'ON' : 'OFF'}</span>
         </button>
       </div>
       {isListening && (
