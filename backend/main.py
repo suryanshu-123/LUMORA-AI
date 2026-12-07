@@ -26,6 +26,7 @@ LOCAL_CORS_ORIGINS = [
     "http://localhost",
     "capacitor://localhost",
 ]
+RENDER_CORS_ORIGINS = ["https://lumora-ai-2sd.pages.dev"]
 CORS_ORIGINS = os.getenv("CORS_ORIGINS")
 
 
@@ -33,10 +34,13 @@ def resolve_cors_origins(value: str | None = None, *, is_render: bool | None = N
     """Use explicit origins in Render and reject wildcard origin access everywhere."""
     render_environment = (os.getenv("RENDER", "").lower() == "true") if is_render is None else is_render
     configured = value if value is not None else CORS_ORIGINS
-    if configured is None:
+    if configured is None or not configured.strip():
         if render_environment:
-            raise RuntimeError("CORS_ORIGINS must be configured for Render deployments")
-        origins = LOCAL_CORS_ORIGINS
+            origins = RENDER_CORS_ORIGINS
+        elif configured is None:
+            origins = LOCAL_CORS_ORIGINS
+        else:
+            origins = []
     else:
         origins = [origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()]
     if not origins or "*" in origins:

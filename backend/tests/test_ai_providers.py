@@ -18,14 +18,25 @@ class ProviderSelectionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 main.resolve_ai_provider()
 
-    def test_render_cors_requires_explicit_non_wildcard_origins(self):
+    def test_render_cors_falls_back_to_known_frontend_origin(self):
+        for value in (None, "", "   "):
+            with self.subTest(configured=value):
+                self.assertEqual(
+                    main.resolve_cors_origins(value, is_render=True),
+                    ["https://lumora-ai-2sd.pages.dev"],
+                )
+
+    def test_explicit_cors_origins_are_used_on_render(self):
         self.assertEqual(
             main.resolve_cors_origins("https://lumora.example, https://admin.example", is_render=True),
             ["https://lumora.example", "https://admin.example"],
         )
-        for value in (None, "", "*"):
+        for value in ("*", "https://lumora.example, *"):
             with self.subTest(origins=value), self.assertRaises(RuntimeError):
                 main.resolve_cors_origins(value, is_render=True)
+
+    def test_local_cors_defaults_are_preserved(self):
+        self.assertEqual(main.resolve_cors_origins(None, is_render=False), main.LOCAL_CORS_ORIGINS)
 
     def test_gemini_messages_keep_instruction_and_compatible_history(self):
         contents = main.build_gemini_contents(
