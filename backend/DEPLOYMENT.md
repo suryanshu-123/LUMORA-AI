@@ -12,14 +12,17 @@ Add these in the Render service's Environment settings. Do not commit secret val
 
 | Variable | Value |
 | --- | --- |
-| `AI_PROVIDER` | `gemini` for hosted chat. If omitted, the backend defaults to `ollama`. |
+| `AI_PROVIDER` | Select `ollama`, `gemini`, or `groq`. If omitted, the backend defaults to `ollama`. |
 | `GEMINI_API_KEY` | Secret Gemini API key, set only in Render's backend environment. |
 | `GEMINI_MODEL` | Optional model name; defaults to `gemini-2.5-flash-lite`. |
+| `GROQ_API_KEY` | Secret Groq API key, required when `AI_PROVIDER=groq`. |
+| `GROQ_MODEL` | Optional Groq model; defaults to `openai/gpt-oss-120b`. |
+| `GROQ_REQUEST_TIMEOUT_SECONDS` | Optional Groq request timeout; defaults to `60`. |
 | `FIREBASE_PROJECT_ID` | Firebase project ID used to verify Firebase ID tokens. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to a securely supplied Firebase Admin service-account JSON file, if using that credential method. Keep the file server-side. Alternatively, configure application-default credentials in the service environment. |
 | `CORS_ORIGINS` | Comma-separated exact origins allowed to call the API, such as the production Cloudflare Pages origin. Do not use `*`. |
 
-`PORT` is supplied by Render and should not be set manually. `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, and `OLLAMA_REQUEST_TIMEOUT_SECONDS` are for local Ollama development; hosted Gemini operation does not require an Ollama service. `GEMINI_REQUEST_TIMEOUT_SECONDS` is optional and defaults to 120 seconds.
+`PORT` is supplied by Render and should not be set manually. `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, and `OLLAMA_REQUEST_TIMEOUT_SECONDS` are for local Ollama development; hosted Gemini or Groq operation does not require an Ollama service. `GEMINI_REQUEST_TIMEOUT_SECONDS` is optional and defaults to 120 seconds.
 
 ## Authentication and CORS
 
@@ -27,7 +30,7 @@ Add these in the Render service's Environment settings. Do not commit secret val
 
 ## Health and local development
 
-Render can check `GET /health`. With `AI_PROVIDER=gemini`, the endpoint reports Gemini selected and whether its key is configured; it does not make a billable model call. With `AI_PROVIDER=ollama`, it checks the configured Ollama endpoint as before.
+Render can check `GET /health`. It reports the selected provider, whether it is configured/available, and its model name without returning credentials. For Gemini and Groq, this is a configuration check and does not make a model call. For Ollama, it checks the configured Ollama endpoint as before.
 
 Gemini generation failures return a generic error to the client. Render logs include the configured model, upstream HTTP status when the SDK exposes it, exception type, and a fixed allowlisted Google error reason when available. Raw SDK messages and request details are intentionally redacted. Use the status/reason to diagnose configuration issues: `401`/`UNAUTHENTICATED` usually indicates an invalid key, `403`/`PERMISSION_DENIED` indicates the key lacks access, `404`/`NOT_FOUND` indicates an unavailable model name, and `429`/`RESOURCE_EXHAUSTED` indicates quota or rate limiting. Verify that `GEMINI_MODEL` is available to the project that owns the configured key before changing it.
 

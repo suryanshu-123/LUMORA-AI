@@ -63,8 +63,8 @@ app.add_middleware(
 # in hosted environments and reads its credentials only from the backend process.
 def resolve_ai_provider(value: str | None = None) -> str:
     provider = (value if value is not None else os.getenv("AI_PROVIDER", "ollama")).strip().lower() or "ollama"
-    if provider not in {"ollama", "gemini"}:
-        raise ValueError("AI_PROVIDER must be either 'ollama' or 'gemini'")
+    if provider not in {"ollama", "gemini", "groq"}:
+        raise ValueError("AI_PROVIDER must be either 'ollama', 'gemini', or 'groq'")
     return provider
 
 
@@ -84,6 +84,20 @@ except ValueError:
     GEMINI_REQUEST_TIMEOUT_SECONDS = 120
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip() or "gemini-2.5-flash-lite"
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+
+
+def resolve_groq_model(value: str | None = None) -> str:
+    model = value if value is not None else os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    return model.strip() or "openai/gpt-oss-120b"
+
+
+GROQ_MODEL = resolve_groq_model()
+try:
+    GROQ_REQUEST_TIMEOUT_SECONDS = max(1, int(os.getenv("GROQ_REQUEST_TIMEOUT_SECONDS", "60")))
+except ValueError:
+    GROQ_REQUEST_TIMEOUT_SECONDS = 60
+GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
 SYSTEM_INSTRUCTION = (
     "You are LUMORA AI, a helpful assistant. Use the conversation history "
     "to answer follow-up questions and remember details shared in this conversation. "
@@ -284,6 +298,60 @@ def generate_with_gemini(messages: list[ChatMessage]) -> str:
                 logger.debug("Gemini client cleanup failed")
 
 
+def generate_with_groq(messages: list[ChatMessage]) -> str:
+    """Generate a response through Groq's OpenAI-compatible chat endpoint."""
+    if not GROQ_API_KEY:
+        raise HTTPException(status_code=503, detail="Groq is not configured on this server")
+
+    groq_messages = [
+        {"role": "system", "content": SYSTEM_INSTRUCTION},
+        *[message.dict() for message in messages],
+    ]
+    started_at = time.monotonic()
+    try:
+        response = requests.post(
+            GROQ_CHAT_COMPLETIONS_URL,
+            headers={
+                "Authorization": f"Bearer {GROQ_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={"model": GROQ_MODEL, "messages": groq_messages, "stream": False},
+            timeout=GROQ_REQUEST_TIMEOUT_SECONDS,
+        )
+    except requests.exceptions.Timeout:
+        logger.warning("Groq request timed out model=%s", GROQ_MODEL)
+        raise HTTPException(status_code=504, detail="Groq response timed out")
+    except requests.exceptions.RequestException as exc:
+        logger.warning("Groq transport failed model=%s error_type=%s", GROQ_MODEL, type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Groq is temporarily unavailable")
+
+    if response.status_code == 429:
+        logger.warning("Groq rate limited model=%s", GROQ_MODEL)
+        raise HTTPException(status_code=429, detail="Groq is rate limited; please try again shortly")
+    if response.status_code < 200 or response.status_code >= 300:
+        logger.warning("Groq request failed status=%d model=%s", response.status_code, GROQ_MODEL)
+        raise HTTPException(status_code=502, detail="Groq could not complete the request")
+
+    try:
+        payload = response.json()
+        choices = payload.get("choices") if isinstance(payload, dict) else None
+        message = choices[0].get("message") if isinstance(choices, list) and choices else None
+        result = message.get("content") if isinstance(message, dict) else None
+    except (ValueError, TypeError, IndexError, AttributeError):
+        result = None
+    if not isinstance(result, str) or not result.strip():
+        logger.warning("Groq returned an invalid or empty response model=%s", GROQ_MODEL)
+        raise HTTPException(status_code=502, detail="Groq returned an invalid response")
+
+    logger.info(
+        "Groq request completed model=%s elapsed_seconds=%.1f messages=%d",
+        GROQ_MODEL,
+        time.monotonic() - started_at,
+        len(messages),
+    )
+    return result
+
+
 @app.get("/")
 async def root():
     return {"message": "LUMORA AI Backend is running"}
@@ -293,10 +361,22 @@ async def root():
 async def health_check():
     """Report the selected provider and its availability without secret values."""
     if AI_PROVIDER == "gemini":
+        configured = bool(GEMINI_API_KEY)
         return {
-            "status": "ok" if GEMINI_API_KEY else "provider_not_configured",
+            "status": "ok" if configured else "provider_not_configured",
             "provider": "gemini",
-            "provider_available": bool(GEMINI_API_KEY),
+            "provider_available": configured,
+            "provider_configured": configured,
+            "model": GEMINI_MODEL,
+        }
+    if AI_PROVIDER == "groq":
+        configured = bool(GROQ_API_KEY)
+        return {
+            "status": "ok" if configured else "provider_not_configured",
+            "provider": "groq",
+            "provider_available": configured,
+            "provider_configured": configured,
+            "model": GROQ_MODEL,
         }
     try:
         response = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=5)
@@ -312,6 +392,8 @@ async def health_check():
                 "status": "ok",
                 "provider": "ollama",
                 "provider_available": True,
+                "provider_configured": True,
+                "model": OLLAMA_MODEL,
                 "ollama_available": True,
                 "models": model_names,
             }
@@ -321,6 +403,8 @@ async def health_check():
         "status": "provider_unavailable",
         "provider": "ollama",
         "provider_available": False,
+        "provider_configured": True,
+        "model": OLLAMA_MODEL,
         "ollama_available": False,
     }
 
@@ -345,6 +429,9 @@ def chat(request: ChatRequest, current_user: dict = Depends(require_firebase_use
     try:
         if AI_PROVIDER == "gemini":
             ai_response = generate_with_gemini(request.messages)
+            return {"conversation_id": request.conversation_id, "response": ai_response}
+        if AI_PROVIDER == "groq":
+            ai_response = generate_with_groq(request.messages)
             return {"conversation_id": request.conversation_id, "response": ai_response}
 
         # Send to Ollama API

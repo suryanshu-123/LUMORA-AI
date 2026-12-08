@@ -9,8 +9,14 @@ import main
 
 
 class ProviderSelectionTests(unittest.TestCase):
+    def test_groq_model_defaults_and_environment_override(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(main.resolve_groq_model(), "openai/gpt-oss-120b")
+        with patch.dict("os.environ", {"GROQ_MODEL": "groq/custom-model"}, clear=True):
+            self.assertEqual(main.resolve_groq_model(), "groq/custom-model")
+
     def test_provider_selection_is_limited_to_supported_values(self):
-        for configured, expected in (("ollama", "ollama"), ("gemini", "gemini")):
+        for configured, expected in (("ollama", "ollama"), ("gemini", "gemini"), ("groq", "groq")):
             with self.subTest(provider=configured), patch.dict("os.environ", {"AI_PROVIDER": configured}):
                 self.assertEqual(main.resolve_ai_provider(), expected)
 
@@ -57,6 +63,29 @@ class ProviderSelectionTests(unittest.TestCase):
         self.assertIn("Suryanshu Satyaprangya Das", main.SYSTEM_INSTRUCTION)
         self.assertIn("1–3 sentences", main.SYSTEM_INSTRUCTION)
 
+    def test_groq_health_reports_provider_status_model_and_no_key(self):
+        with patch.object(main, "AI_PROVIDER", "groq"), patch.object(main, "GROQ_API_KEY", "test-secret"), patch.object(
+            main, "GROQ_MODEL", "configured-model"
+        ):
+            response = TestClient(main.app).get("/health")
+        self.assertEqual(
+            response.json(),
+            {
+                "status": "ok",
+                "provider": "groq",
+                "provider_available": True,
+                "provider_configured": True,
+                "model": "configured-model",
+            },
+        )
+        self.assertNotIn("test-secret", response.text)
+
+    def test_groq_health_reports_missing_key(self):
+        with patch.object(main, "AI_PROVIDER", "groq"), patch.object(main, "GROQ_API_KEY", ""):
+            response = TestClient(main.app).get("/health")
+        self.assertEqual(response.json()["status"], "provider_not_configured")
+        self.assertFalse(response.json()["provider_configured"])
+
 
 class ChatCompatibilityTests(unittest.TestCase):
     def setUp(self):
@@ -91,6 +120,17 @@ class ChatCompatibilityTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"conversation_id": "conversation-2", "response": "Hi there."})
+        generate.assert_called_once()
+
+    def test_groq_provider_preserves_response_shape_and_auth_dependency(self):
+        payload = {"conversation_id": "conversation-groq", "messages": [{"role": "user", "content": "Hello"}]}
+        with patch.object(main, "AI_PROVIDER", "groq"), patch.object(
+            main, "generate_with_groq", return_value="Hi from Groq."
+        ) as generate:
+            response = self.client.post("/api/chat", json=payload)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"conversation_id": "conversation-groq", "response": "Hi from Groq."})
         generate.assert_called_once()
 
     def test_authentication_is_still_required(self):
@@ -183,6 +223,83 @@ class ChatCompatibilityTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as error:
                 main.generate_with_gemini([main.ChatMessage(role="user", content="Hello")])
         self.assertEqual(error.exception.status_code, 504)
+
+    def test_groq_request_uses_configured_model_history_and_parses_response(self):
+        response = type("Response", (), {"status_code": 200})()
+        response.json = lambda: {"choices": [{"message": {"content": "Groq reply"}}]}
+        history = [
+            main.ChatMessage(role="user", content="Hello"),
+            main.ChatMessage(role="assistant", content="Hi"),
+            main.ChatMessage(role="user", content="Continue"),
+        ]
+        with (
+            patch.object(main, "GROQ_API_KEY", "test-secret"),
+            patch.object(main, "GROQ_MODEL", "configured-model"),
+            patch.object(main.requests, "post", return_value=response) as post,
+        ):
+            result = main.generate_with_groq(history)
+
+        self.assertEqual(result, "Groq reply")
+        self.assertEqual(post.call_args.args[0], main.GROQ_CHAT_COMPLETIONS_URL)
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer test-secret")
+        self.assertEqual(post.call_args.kwargs["json"]["model"], "configured-model")
+        self.assertEqual(
+            post.call_args.kwargs["json"]["messages"],
+            [
+                {"role": "system", "content": main.SYSTEM_INSTRUCTION},
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": "Hi"},
+                {"role": "user", "content": "Continue"},
+            ],
+        )
+
+    def test_groq_missing_key_returns_safe_configuration_error(self):
+        with patch.object(main, "GROQ_API_KEY", ""), patch.object(main.requests, "post") as post:
+            with self.assertRaises(HTTPException) as error:
+                main.generate_with_groq([main.ChatMessage(role="user", content="Hello")])
+        self.assertEqual(error.exception.status_code, 503)
+        post.assert_not_called()
+
+    def test_groq_timeout_maps_to_504(self):
+        with patch.object(main, "GROQ_API_KEY", "test-secret"), patch.object(
+            main.requests, "post", side_effect=main.requests.exceptions.Timeout("secret-bearing timeout text")
+        ):
+            with self.assertRaises(HTTPException) as error:
+                main.generate_with_groq([main.ChatMessage(role="user", content="Hello")])
+        self.assertEqual(error.exception.status_code, 504)
+        self.assertNotIn("secret-bearing", error.exception.detail)
+
+    def test_groq_rate_limit_maps_to_429_without_upstream_body(self):
+        response = type("Response", (), {"status_code": 429})()
+        with patch.object(main, "GROQ_API_KEY", "test-secret"), patch.object(
+            main.requests, "post", return_value=response
+        ):
+            with self.assertRaises(HTTPException) as error:
+                main.generate_with_groq([main.ChatMessage(role="user", content="Hello")])
+        self.assertEqual(error.exception.status_code, 429)
+        self.assertNotIn("test-secret", error.exception.detail)
+
+    def test_groq_invalid_response_returns_safe_502(self):
+        response = type("Response", (), {"status_code": 200})()
+        response.json = lambda: {"choices": []}
+        with patch.object(main, "GROQ_API_KEY", "test-secret"), patch.object(
+            main.requests, "post", return_value=response
+        ):
+            with self.assertRaises(HTTPException) as error:
+                main.generate_with_groq([main.ChatMessage(role="user", content="Hello")])
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(error.exception.detail, "Groq returned an invalid response")
+
+    def test_groq_http_error_does_not_return_upstream_body(self):
+        response = type("Response", (), {"status_code": 401, "text": "secret-bearing provider response"})()
+        with patch.object(main, "GROQ_API_KEY", "test-secret"), patch.object(
+            main.requests, "post", return_value=response
+        ):
+            with self.assertRaises(HTTPException) as error:
+                main.generate_with_groq([main.ChatMessage(role="user", content="Hello")])
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertNotIn("secret-bearing", error.exception.detail)
+        self.assertNotIn("test-secret", error.exception.detail)
 
 
 if __name__ == "__main__":
