@@ -182,6 +182,32 @@ def build_gemini_contents(messages: list[ChatMessage]) -> list[dict[str, str]]:
     ]
 
 
+def sanitize_gemini_error(exc: Exception) -> tuple[int | None, str]:
+    """Return safe upstream diagnostics without logging request headers or payloads."""
+    status_code = getattr(exc, "code", None)
+    if not isinstance(status_code, int):
+        response = getattr(exc, "response", None)
+        status_code = getattr(response, "status_code", None)
+    if not isinstance(status_code, int):
+        status_code = None
+
+    # SDK exception messages can include request URLs, headers, and secret values.
+    # Extract only a known-safe provider reason, never the raw exception string.
+    message = getattr(exc, "message", None)
+    reason = None
+    if isinstance(message, str):
+        import re
+
+        match = re.search(
+            r"(?i)\b(INVALID_ARGUMENT|FAILED_PRECONDITION|PERMISSION_DENIED|"
+            r"UNAUTHENTICATED|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|INTERNAL)\b",
+            message,
+        )
+        if match:
+            reason = match.group(1).upper()
+    return status_code, reason or "details_redacted"
+
+
 def generate_with_gemini(messages: list[ChatMessage]) -> str:
     """Generate one response with the Google Gen AI SDK, keeping errors secret-safe."""
     if not GEMINI_API_KEY:
@@ -241,8 +267,14 @@ def generate_with_gemini(messages: list[ChatMessage]) -> str:
         if timed_out:
             logger.warning("Gemini request timed out model=%s", GEMINI_MODEL)
             raise HTTPException(status_code=504, detail="Gemini response timed out")
-        # Do not log or return SDK exception text; it can contain request details.
-        logger.warning("Gemini request failed model=%s error_type=%s", GEMINI_MODEL, type(exc).__name__)
+        status_code, safe_detail = sanitize_gemini_error(exc)
+        logger.warning(
+            "Gemini request failed model=%s http_status=%s error_type=%s detail=%s",
+            GEMINI_MODEL,
+            status_code if status_code is not None else "unknown",
+            type(exc).__name__,
+            safe_detail,
+        )
         raise HTTPException(status_code=502, detail="Gemini could not complete the request")
     finally:
         if client is not None:

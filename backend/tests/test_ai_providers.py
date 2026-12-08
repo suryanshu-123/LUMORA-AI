@@ -120,6 +120,34 @@ class ChatCompatibilityTests(unittest.TestCase):
         self.assertNotIn(secret_marker, error.exception.detail)
         self.assertNotIn("test-key", error.exception.detail)
 
+    def test_gemini_error_log_includes_status_and_safe_reason_only(self):
+        secret_marker = "AIza-secret-value"
+        client = type("Client", (), {})()
+        client.models = type("Models", (), {})()
+
+        class ProviderError(Exception):
+            code = 403
+            message = "PERMISSION_DENIED: " + secret_marker
+
+        client.models.generate_content = lambda **_kwargs: (_ for _ in ()).throw(
+            ProviderError("https://example.invalid?key=" + secret_marker)
+        )
+        client.close = lambda: None
+
+        with (
+            patch.object(main, "GEMINI_API_KEY", "test-key"),
+            patch("google.genai.Client", return_value=client),
+            self.assertLogs(main.logger, level="WARNING") as captured,
+        ):
+            with self.assertRaises(HTTPException):
+                main.generate_with_gemini([main.ChatMessage(role="user", content="Hello")])
+
+        output = "\n".join(captured.output)
+        self.assertIn("http_status=403", output)
+        self.assertIn("detail=PERMISSION_DENIED", output)
+        self.assertNotIn(secret_marker, output)
+        self.assertNotIn("test-key", output)
+
     def test_gemini_transport_timeout_maps_to_504(self):
         client = type("Client", (), {})()
         client.models = type("Models", (), {})()

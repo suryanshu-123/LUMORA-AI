@@ -29,4 +29,6 @@ Add these in the Render service's Environment settings. Do not commit secret val
 
 Render can check `GET /health`. With `AI_PROVIDER=gemini`, the endpoint reports Gemini selected and whether its key is configured; it does not make a billable model call. With `AI_PROVIDER=ollama`, it checks the configured Ollama endpoint as before.
 
+Gemini generation failures return a generic error to the client. Render logs include the configured model, upstream HTTP status when the SDK exposes it, exception type, and a fixed allowlisted Google error reason when available. Raw SDK messages and request details are intentionally redacted. Use the status/reason to diagnose configuration issues: `401`/`UNAUTHENTICATED` usually indicates an invalid key, `403`/`PERMISSION_DENIED` indicates the key lacks access, `404`/`NOT_FOUND` indicates an unavailable model name, and `429`/`RESOURCE_EXHAUSTED` indicates quota or rate limiting. Verify that `GEMINI_MODEL` is available to the project that owns the configured key before changing it.
+
 For local development, leave `AI_PROVIDER` unset or set it to `ollama`, start Ollama, and run Uvicorn from this directory. The Procfile's fallback port is `8000`.
